@@ -8,7 +8,7 @@ use std::{
     thread,
 };
 
-use eframe::egui::{self, TextWrapMode};
+use eframe::egui::{self, TextWrapMode, text::LayoutJob};
 use serde_json::Value;
 
 fn main() -> eframe::Result<()> {
@@ -35,8 +35,8 @@ struct MetadataEntry {
 #[derive(Default)]
 struct FileEntry {
     path: PathBuf,
-    problematic: Vec<MetadataEntry>,
-    all_metadata: Option<Vec<MetadataEntry>>,
+    mat2_metadata: Vec<MetadataEntry>,
+    exiftool_metadata: Option<Vec<MetadataEntry>>,
     cleanable: bool,
     status: String,
 }
@@ -173,7 +173,7 @@ impl MetaCleanApp {
         };
         let path = entry.path.clone();
         entry.status = "Loading full metadata…".to_owned();
-        entry.all_metadata = None;
+        entry.exiftool_metadata = None;
         let sender = self.sender.clone();
         thread::spawn(move || {
             let result = inspect_all(&path);
@@ -223,7 +223,7 @@ impl MetaCleanApp {
                     if let Some(entry) = self.files.get_mut(index) {
                         match result {
                             Ok(metadata) => {
-                                entry.problematic = metadata;
+                                entry.mat2_metadata = metadata;
                                 entry.cleanable = true;
                                 entry.status = "Ready".to_owned();
                             }
@@ -238,7 +238,7 @@ impl MetaCleanApp {
                     if let Some(entry) = self.files.get_mut(index) {
                         match result {
                             Ok(metadata) => {
-                                entry.all_metadata = Some(metadata);
+                                entry.exiftool_metadata = Some(metadata);
                                 entry.status = "Ready".to_owned();
                             }
                             Err(error) => {
@@ -254,7 +254,7 @@ impl MetaCleanApp {
                                 entry.cleanable = true;
                                 match outcome.remaining {
                                     Ok(metadata) => {
-                                        entry.problematic = metadata;
+                                        entry.mat2_metadata = metadata;
                                         entry.status = "Cleaned".to_owned();
                                     }
                                     Err(error) => {
@@ -262,7 +262,7 @@ impl MetaCleanApp {
                                             format!("Cleaned, but verification failed: {error}");
                                     }
                                 }
-                                entry.all_metadata = None;
+                                entry.exiftool_metadata = None;
                                 if let Some(backup) = outcome.backup_path {
                                     entry.status =
                                         format!("{} · backup: {}", entry.status, backup.display());
@@ -329,14 +329,6 @@ impl eframe::App for MetaCleanApp {
             });
         });
 
-        if self.selected.is_some() {
-            egui::SidePanel::right("file-details")
-                .resizable(true)
-                .default_width(420.0)
-                .min_width(300.0)
-                .show(context, |ui| self.show_details(ui));
-        }
-
         egui::CentralPanel::default().show(context, |ui| {
             if let Some(notice) = self.notice.take() {
                 ui.label(egui::RichText::new(notice).color(egui::Color32::DARK_RED));
@@ -360,41 +352,60 @@ impl eframe::App for MetaCleanApp {
             let mut remove_index = None;
             egui::ScrollArea::vertical()
                 .id_salt("file-list")
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    for (index, entry) in self.files.iter().enumerate() {
-                        let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
-                        let label = format!(
-                            "{}\n{} problematic entr{} · {}",
-                            name,
-                            entry.problematic.len(),
-                            if entry.problematic.len() == 1 {
-                                "y"
-                            } else {
-                                "ies"
-                            },
-                            entry.status
-                        );
-                        ui.style_mut().wrap_mode = Some(TextWrapMode::Wrap);
-                        ui.horizontal(|ui| {
-                            if ui
-                                .selectable_label(self.selected == Some(index), label)
-                                .clicked()
-                            {
-                                self.selected = (self.selected != Some(index)).then_some(index);
-                            }
-                            if ui
-                                .add_enabled(can_edit_list, egui::Button::new("x"))
-                                .clicked()
-                            {
-                                remove_index = Some(index);
-                            }
-                        });
-                    }
+                    ui.vertical_centered_justified(|ui|{
+                        for (index, entry) in self.files.iter().enumerate() {
+                            let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
+                            let label = format!(
+                                "{}\n{} problematic entr{} · {}",
+                                name,
+                                entry.mat2_metadata.len(),
+                                if entry.mat2_metadata.len() == 1 {
+                                    "y"
+                                } else {
+                                    "ies"
+                                },
+                                entry.status
+                            );
+                            ui.style_mut().wrap_mode = Some(TextWrapMode::Wrap);
+                            ui.horizontal(|ui| {
+                                egui::Sides::new().show(
+                                    ui,
+                                    |ui| {
+                                        if ui
+                                            .selectable_label(self.selected == Some(index), label)
+                                            .clicked()
+                                        {
+                                            self.selected = (self.selected != Some(index)).then_some(index);
+                                        }
+                                    },
+                                    |ui| {
+                                        if ui
+                                            .add_enabled(can_edit_list, egui::Button::new("x"))
+                                            .clicked()
+                                        {
+                                            remove_index = Some(index);
+                                        }
+                                    });
+                            });
+                        }
+                    });
                 });
             if let Some(index) = remove_index {
                 self.remove_file(index);
             }
         });
+
+        if self.selected.is_some() {
+            let vw = context.screen_rect().width();
+            egui::SidePanel::right("file-details")
+                .resizable(true)
+                .default_width(vw / 2.0)
+                .min_width(200.0)
+                .max_width(vw - 300.0)
+                .show(context, |ui| self.show_details(ui));
+        }
 
         if self.pending_confirmation.is_some() {
             egui::Modal::new(egui::Id::new("clean-confirmation")).show(context, |ui| {
@@ -439,75 +450,110 @@ impl MetaCleanApp {
             return;
         };
         let path = entry.path.clone();
-        let problematic = entry.problematic.clone();
-        let all_metadata = entry.all_metadata.clone();
+        let mat2_metadata = entry.mat2_metadata.clone();
+        let exiftool_metadata = entry.exiftool_metadata.clone();
         let cleanable = entry.cleanable;
         let status = entry.status.clone();
 
         let mut close = false;
+
+        ui.vertical(|ui| {
+            ui.style_mut().wrap_mode = Some(TextWrapMode::Wrap);
+
+            ui.horizontal(|ui| {
+                egui::Sides::new().show(
+                    ui,
+                    |ui| {
+                        ui.heading(path.file_name().unwrap_or_default().to_string_lossy());
+                    },
+                    |ui| {
+                        ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
+                        if ui.button("Close Details").clicked() {
+                            close = true;
+                        }
+                    },
+                )
+            });
+
+            if close {
+                self.selected = None;
+                return;
+            }
+            ui.label(egui::RichText::new(path.display().to_string()).monospace());
+            ui.label(&status);
+        });
+
+        ui.separator();
+
         ui.horizontal(|ui| {
             egui::Sides::new().show(
                 ui,
                 |ui| {
-                    ui.style_mut().wrap_mode = Some(TextWrapMode::Wrap);
-                    ui.heading(path.file_name().unwrap_or_default().to_string_lossy());
+                    ui.heading(format!("Problematic metadata ({})", mat2_metadata.len()));
                 },
                 |ui| {
-                    if ui.button("Close Details").clicked() {
-                        close = true;
+                    let can_clean = !self.cleaning && cleanable && status != "Loading full metadata…";
+                    if ui
+                        .add_enabled(can_clean, egui::Button::new("Clean this file"))
+                        .clicked()
+                    {
+                        self.request_clean(CleanTarget::One(index));
                     }
-                },
+                }
             )
-        });
-        if close {
-            self.selected = None;
-            return;
-        }
-        ui.style_mut().wrap_mode = Some(TextWrapMode::Wrap);
-        ui.label(path.display().to_string());
-        ui.label(&status);
-        ui.separator();
-
-        ui.horizontal(|ui| {
-            ui.heading(format!("Problematic metadata ({})", problematic.len()));
-            let can_clean = !self.cleaning && cleanable && status != "Loading full metadata…";
-            if ui
-                .add_enabled(can_clean, egui::Button::new("Clean this file"))
-                .clicked()
-            {
-                self.request_clean(CleanTarget::One(index));
-            }
-            let inspect_button = ui.add_enabled(
-                !self.cleaning && all_metadata.is_none() && status != "Loading full metadata…",
-                egui::Button::new("Check with ExifTool"),
-            );
-            if inspect_button.clicked() {
-                self.inspect_all_metadata(index);
-            }
         });
 
         egui::ScrollArea::vertical()
             .id_salt(("details", index))
+            .auto_shrink([false, false])
             .show(ui, |ui| {
-                for metadata in &problematic {
-                    ui.group(|ui| {
-                        ui.strong(&metadata.key);
-                        ui.label(&metadata.value);
-                    });
-                }
-                if let Some(metadata) = all_metadata {
+                ui.vertical_centered_justified(|ui|{
+                    for (i, item) in mat2_metadata.iter().enumerate() {
+                        egui::CollapsingHeader::new(egui::RichText::new(&item.key).strong())
+                            .default_open(true)
+                            .id_salt(format!("mat2-{}-{}", i, &item.key))
+                            .show(ui, |ui| {
+                                ui.label(&item.value)
+                            });
+                    }
+
                     ui.add_space(12.0);
-                    ui.heading("More metadata (ExifTool)");
-                    if metadata.is_empty() {
-                        ui.label("No metadata reported by ExifTool.");
-                    }
-                    for item in metadata {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.strong(format!("{}:", item.key));
-                            ui.label(item.value);
-                        });
-                    }
-                }
+                    ui.separator();
+                    ui.horizontal(|ui| ui.heading("More metadata (ExifTool)"));
+
+                    match exiftool_metadata {
+                        None => {
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                let inspect_button = ui.add_enabled(
+                                    !self.cleaning && exiftool_metadata.is_none() && status != "Loading full metadata…",
+                                    egui::Button::new("Check with ExifTool"),
+                                );
+                                if inspect_button.clicked() {
+                                    self.inspect_all_metadata(index);
+                                }
+                            });
+                            ui.add_space(8.0);
+                        }
+
+                        Some(metadata) => {
+                            if metadata.is_empty() {
+                                ui.label("No metadata reported by ExifTool.");
+                            } else {
+                                ui.horizontal(|ui| ui.label(format!("{} items found", metadata.len())));
+
+                                for (i, item) in metadata.iter().enumerate() {
+                                    egui::CollapsingHeader::new(egui::RichText::new(&item.key).strong())
+                                        .default_open(true)
+                                        .id_salt(format!("exif-{}-{}", i, &item.key))
+                                        .show(ui, |ui| {
+                                            ui.label(&item.value)
+                                        });
+                                }
+                            }
+                        }
+                    };
+                });
             });
     }
 }
