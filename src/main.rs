@@ -361,6 +361,10 @@ impl eframe::App for MetaCleanApp {
 
                 if !self.can_edit_list() {
                     ui.spinner();
+                    ui.label(format!("{} job{} running…",
+                        self.running_jobs,
+                        if self.running_jobs != 1 {""} else {"s"})
+                    );
                 }
             });
         });
@@ -488,34 +492,51 @@ impl MetaCleanApp {
     fn show_status (ui: &mut egui::Ui, entry: &FileEntry, short: bool) {
 
         let shorten = |s: &'static str| {
-            if short {
+            let text = if short {
                 s.char_range(0..1).to_owned()
             } else {
                 s.to_owned()
+            };
+
+            let out = egui::RichText::new(text);
+
+            if short {
+                out.size(20.0).strong()
+            } else {
+                out
             }
         };
 
-        if entry.status == "Cleaned" {
-            ui.colored_label(egui::Color32::GREEN, shorten("Clean"));
+        let mut render = | color, text | {
+            ui.colored_label(color, shorten(text));
+        };
+
+        if entry.status.contains("Cleaning") {
+            ui.spinner();
+            return
+        }
+
+        if entry.status.contains("Cleaned") {
+            render(egui::Color32::GREEN, "Clean");
             return
         }
 
         if let Some(m) = &entry.mat2_metadata {
             if m.len() > 0 {
-                ui.colored_label(egui::Color32::RED, shorten("Unclean"));
+                render(egui::Color32::RED, "Dirty");
             } else {
-                ui.colored_label(egui::Color32::GREEN, shorten("Clean"));
+                render(egui::Color32::GREEN, "Clean");
             }
 
             return
         }
 
         if entry.status.contains("fail") || !entry.cleanable.map_or(true, |c| c) {
-            ui.colored_label(egui::Color32::YELLOW, shorten("Error"));
+            render(egui::Color32::YELLOW, "Error");
             return
         }
 
-        ui.colored_label(egui::Color32::GRAY, shorten("Waiting"));
+        ui.spinner();
     }
 
     fn show_details(&mut self, ui: &mut egui::Ui) {
