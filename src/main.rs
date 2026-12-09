@@ -355,6 +355,8 @@ impl eframe::App for MetaCleanApp {
                     self.request_clean(CleanTarget::All);
                 }
 
+                ui.separator();
+
                 if !self.can_edit_list() {
                     ui.spinner();
                 }
