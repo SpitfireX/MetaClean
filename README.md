@@ -21,13 +21,14 @@ cargo run
 ```
 
 Add files with **Add files…**, choose a folder with **Add folder…**, or drop
-files and folders into the window. Select a file to review metadata reported by
-MAT2. Choose **Inspect all metadata…** to request an ExifTool report. Before any
-cleaning operation, MetaClean warns that file contents will change and lets you
-choose whether to save a backup.
+files and folders into the window. Click a file to open its resizable details
+side panel; click **Close** or click the selected file again to hide it. The
+panel shows metadata reported by MAT2 and offers **Inspect all metadata…** for
+an ExifTool report. Before any cleaning operation, MetaClean warns that file
+contents will change and lets you choose whether to save a backup.
 
-Use **Remove from list** in a selected file's details to remove just that entry,
-or **Clear list** in the toolbar to remove all entries. These controls are
+Use **Remove from list** beside an entry to remove just that file, or
+**Clear list** in the toolbar to remove all entries. These controls are
 temporarily unavailable while metadata work or cleaning is in progress.
 
 Cleaning is performed on a staged copy first. When backups are enabled, the

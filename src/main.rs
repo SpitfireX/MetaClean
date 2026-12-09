@@ -111,7 +111,7 @@ impl MetaCleanApp {
             return;
         }
         self.files.remove(index);
-        self.selected = selected_after_removal(self.selected, index, self.files.len());
+        self.selected = selected_after_removal(self.selected, index);
     }
 
     fn clear_list(&mut self) {
@@ -286,15 +286,9 @@ impl MetaCleanApp {
     }
 }
 
-fn selected_after_removal(
-    selected: Option<usize>,
-    removed_index: usize,
-    remaining_len: usize,
-) -> Option<usize> {
+fn selected_after_removal(selected: Option<usize>, removed_index: usize) -> Option<usize> {
     match selected {
-        Some(index) if index == removed_index => {
-            (remaining_len > 0).then_some(removed_index.min(remaining_len.saturating_sub(1)))
-        }
+        Some(index) if index == removed_index => None,
         Some(index) if index > removed_index => Some(index - 1),
         selection => selection,
     }
@@ -341,6 +335,14 @@ impl eframe::App for MetaCleanApp {
             });
         });
 
+        if self.selected.is_some() {
+            egui::SidePanel::right("file-details")
+                .resizable(true)
+                .default_width(420.0)
+                .min_width(300.0)
+                .show(context, |ui| self.show_details(ui));
+        }
+
         egui::CentralPanel::default().show(context, |ui| {
             if let Some(notice) = self.notice.take() {
                 ui.label(egui::RichText::new(notice).color(egui::Color32::DARK_RED));
@@ -355,47 +357,48 @@ impl eframe::App for MetaCleanApp {
                 self.add_paths(dropped_paths);
             }
 
-            ui.horizontal(|ui| {
-                ui.set_min_height(ui.available_height());
-                ui.allocate_ui_with_layout(
-                    egui::vec2(330.0, ui.available_height()),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.heading(format!("Files ({})", self.files.len()));
-                        ui.separator();
-                        egui::ScrollArea::vertical()
-                            .id_salt("file-list")
-                            .show(ui, |ui| {
-                                for (index, entry) in self.files.iter().enumerate() {
-                                    let name = entry
-                                        .path
-                                        .file_name()
-                                        .unwrap_or_default()
-                                        .to_string_lossy();
-                                    let label = format!(
-                                        "{}\n{} problematic entr{} · {}",
-                                        name,
-                                        entry.problematic.len(),
-                                        if entry.problematic.len() == 1 {
-                                            "y"
-                                        } else {
-                                            "ies"
-                                        },
-                                        entry.status
-                                    );
-                                    if ui
-                                        .selectable_label(self.selected == Some(index), label)
-                                        .clicked()
-                                    {
-                                        self.selected = Some(index);
-                                    }
-                                }
-                            });
-                    },
-                );
-                ui.separator();
-                ui.vertical(|ui| self.show_details(ui));
-            });
+            ui.heading(format!("Files ({})", self.files.len()));
+            ui.separator();
+            if self.files.is_empty() {
+                ui.label("Add files, or drop them anywhere in this window.");
+            }
+            let can_edit_list = self.can_edit_list();
+            let mut remove_index = None;
+            egui::ScrollArea::vertical()
+                .id_salt("file-list")
+                .show(ui, |ui| {
+                    for (index, entry) in self.files.iter().enumerate() {
+                        let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
+                        let label = format!(
+                            "{}\n{} problematic entr{} · {}",
+                            name,
+                            entry.problematic.len(),
+                            if entry.problematic.len() == 1 {
+                                "y"
+                            } else {
+                                "ies"
+                            },
+                            entry.status
+                        );
+                        ui.horizontal(|ui| {
+                            if ui
+                                .selectable_label(self.selected == Some(index), label)
+                                .clicked()
+                            {
+                                self.selected = (self.selected != Some(index)).then_some(index);
+                            }
+                            if ui
+                                .add_enabled(can_edit_list, egui::Button::new("x"))
+                                .clicked()
+                            {
+                                remove_index = Some(index);
+                            }
+                        });
+                    }
+                });
+            if let Some(index) = remove_index {
+                self.remove_file(index);
+            }
         });
 
         if self.pending_confirmation.is_some() {
@@ -408,7 +411,7 @@ impl eframe::App for MetaCleanApp {
                 ui.add_space(8.0);
                 ui.checkbox(
                     &mut self.create_backup,
-                    "Create a backup of each original file",
+                    "Create a backup of original file(s)",
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -445,17 +448,22 @@ impl MetaCleanApp {
         let cleanable = entry.cleanable;
         let status = entry.status.clone();
 
-        let mut removed = false;
+        let mut close = false;
         ui.horizontal(|ui| {
-            ui.heading(path.file_name().unwrap_or_default().to_string_lossy());
-            let remove_file =
-                ui.add_enabled(self.can_edit_list(), egui::Button::new("Remove from list"));
-            if remove_file.clicked() {
-                self.remove_file(index);
-                removed = true;
-            }
+            egui::Sides::new().show(
+                ui,
+                |ui| {
+                    ui.heading(path.file_name().unwrap_or_default().to_string_lossy());
+                },
+                |ui| {
+                    if ui.button("Close Details").clicked() {
+                        close = true;
+                    }
+                },
+            )
         });
-        if removed {
+        if close {
+            self.selected = None;
             return;
         }
         ui.label(path.display().to_string());
@@ -473,7 +481,7 @@ impl MetaCleanApp {
             }
             let inspect_button = ui.add_enabled(
                 !self.cleaning && all_metadata.is_none() && status != "Loading full metadata…",
-                egui::Button::new("Inspect all metadata…"),
+                egui::Button::new("Check with ExifTool"),
             );
             if inspect_button.clicked() {
                 self.inspect_all_metadata(index);
@@ -491,7 +499,7 @@ impl MetaCleanApp {
                 }
                 if let Some(metadata) = all_metadata {
                     ui.add_space(12.0);
-                    ui.heading("All metadata (ExifTool)");
+                    ui.heading("More metadata (ExifTool)");
                     if metadata.is_empty() {
                         ui.label("No metadata reported by ExifTool.");
                     }
@@ -821,10 +829,10 @@ mod tests {
 
     #[test]
     fn selection_tracks_file_removals() {
-        assert_eq!(selected_after_removal(Some(2), 1, 3), Some(1));
-        assert_eq!(selected_after_removal(Some(1), 1, 3), Some(1));
-        assert_eq!(selected_after_removal(Some(2), 2, 2), Some(1));
-        assert_eq!(selected_after_removal(Some(0), 2, 2), Some(0));
-        assert_eq!(selected_after_removal(Some(0), 0, 0), None);
+        assert_eq!(selected_after_removal(Some(2), 1), Some(1));
+        assert_eq!(selected_after_removal(Some(1), 1), None);
+        assert_eq!(selected_after_removal(Some(2), 2), None);
+        assert_eq!(selected_after_removal(Some(0), 2), Some(0));
+        assert_eq!(selected_after_removal(Some(0), 0), None);
     }
 }

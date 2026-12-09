@@ -12,8 +12,9 @@ parsers or cleaners.
 1. Add individual files or a folder using the file picker, or drag and drop
    files/folders into the main window.
 2. Review a per-file count of potentially problematic metadata entries.
-3. Select a file to inspect the entries MAT2 reports. Request a full metadata
-   report when needed.
+3. Click a file to open a resizable side panel with the entries MAT2 reports.
+   Request a full metadata report when needed, then close the panel or click the
+   selected file again to hide it.
 4. Remove individual entries from the list or clear the whole list without
    changing the files themselves.
 5. Clean one file from its detail view, or clean the whole list.
@@ -68,7 +69,8 @@ files and verify cleaned output when it matters.
 
 - A single-window GUI accepts files and folders by picker or drag/drop.
 - Each listed file shows inspection state and the count reported by MAT2.
-- Selecting an item shows those entries and offers an on-demand full report.
+- Clicking an item opens a resizable side panel that shows those entries and
+  offers an on-demand full report, with controls to hide it.
 - A selected item can be removed from the list, or the whole list can be cleared.
 - Per-file and whole-list cleaning both require explicit confirmation.
 - Backups are enabled by default and existing backups are never overwritten.
