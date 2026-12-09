@@ -8,7 +8,7 @@ use std::{
     thread,
 };
 
-use eframe::egui;
+use eframe::egui::{self, TextBuffer};
 use serde_json::Value;
 
 fn main() -> eframe::Result<()> {
@@ -294,6 +294,8 @@ impl eframe::App for MetaCleanApp {
 
         egui::TopBottomPanel::top("toolbar").show(context, |ui| {
             ui.horizontal(|ui| {
+                ui.set_min_height(48.0);
+
                 ui.heading("MetaClean");
                 ui.separator();
                 if ui.button("Add files…").clicked() {
@@ -373,12 +375,17 @@ impl eframe::App for MetaCleanApp {
                                 egui::Sides::new().show(
                                     ui,
                                     |ui| {
-                                        if ui
-                                            .selectable_label(self.selected == Some(index), label)
-                                            .clicked()
-                                        {
-                                            self.selected = (self.selected != Some(index)).then_some(index);
-                                        }
+                                        ui.horizontal(|ui| {
+
+                                            Self::show_status(ui, entry, true);
+
+                                            if ui
+                                                .selectable_label(self.selected == Some(index), label)
+                                                .clicked()
+                                            {
+                                                self.selected = (self.selected != Some(index)).then_some(index);
+                                            }
+                                        })
                                     },
                                     |ui| {
                                         if ui
@@ -439,6 +446,28 @@ impl eframe::App for MetaCleanApp {
 }
 
 impl MetaCleanApp {
+
+    fn show_status (ui: &mut egui::Ui, entry: &FileEntry, short: bool) {
+
+        let shorten = |s: &'static str| {
+            if short {
+                s.char_range(0..1).to_owned()
+            } else {
+                s.to_owned()
+            }
+        };
+        
+        if (entry.mat2_metadata.len() == 0 && entry.status == "Ready") || entry.status.starts_with("Cleaned") {
+            ui.colored_label(egui::Color32::GREEN, shorten("Clean"));
+        } else if entry.mat2_metadata.len() > 0 {
+            ui.colored_label(egui::Color32::RED, shorten("Unclean"));
+        } else if entry.status.contains("fail") {
+            ui.colored_label(egui::Color32::YELLOW, shorten("Error"));
+        } else {
+            ui.colored_label(egui::Color32::GRAY, shorten("Waiting"));
+        }
+    }
+
     fn show_details(&mut self, ui: &mut egui::Ui) {
         let Some(index) = self.selected else {
             ui.heading("File details");
@@ -480,7 +509,10 @@ impl MetaCleanApp {
                 return;
             }
             ui.label(egui::RichText::new(path.display().to_string()).monospace());
-            ui.label(&status);
+            ui.horizontal(|ui| {
+                Self::show_status(ui, entry, false);
+                ui.label(&status);
+            });
         });
 
         ui.separator();
