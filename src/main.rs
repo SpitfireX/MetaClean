@@ -1,13 +1,11 @@
 use std::{
     collections::HashSet,
-    ffi::OsString,
-    fs::{self, File, OpenOptions},
-    io::{self, Write},
+    fs,
+    io,
     path::{Path, PathBuf},
     process::Command,
     sync::mpsc::{self, Receiver, Sender},
     thread,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use eframe::egui;
@@ -67,7 +65,6 @@ enum WorkerMessage {
 struct CleanOutcome {
     remaining: Result<Vec<MetadataEntry>, String>,
     backup_path: Option<PathBuf>,
-    cleanup_warning: Option<String>,
 }
 
 struct MetaCleanApp {
@@ -270,9 +267,6 @@ impl MetaCleanApp {
                                     entry.status =
                                         format!("{} · backup: {}", entry.status, backup.display());
                                 }
-                                if let Some(warning) = outcome.cleanup_warning {
-                                    entry.status = format!("{} · {warning}", entry.status);
-                                }
                             }
                             Err(error) => {
                                 entry.status = format!("Cleaning failed: {error}");
@@ -405,8 +399,9 @@ impl eframe::App for MetaCleanApp {
             egui::Modal::new(egui::Id::new("clean-confirmation")).show(context, |ui| {
                 ui.heading("Clean file metadata?");
                 ui.label(
-                    "Cleaning changes file contents. Although MetaClean uses a staged copy, \
-                     unexpected errors or unsupported file formats can still cause data loss.",
+                    "Cleaning modifies the original file in place. Unsupported formats or \
+                     unexpected errors can cause data loss. Create a backup to preserve \
+                     the original before continuing.",
                 );
                 ui.add_space(8.0);
                 ui.checkbox(
@@ -622,145 +617,49 @@ fn command_error(output: &std::process::Output) -> String {
 }
 
 fn clean_file(path: &Path, keep_backup: bool) -> Result<CleanOutcome, String> {
+    // Only regular files can be passed to the in-place cleaner.
     let file_type = fs::symlink_metadata(path)
         .map_err(|error| format!("Could not access {}: {error}", path.display()))?
         .file_type();
+
     if file_type.is_symlink() || !file_type.is_file() {
         return Err("Only regular files can be cleaned.".to_owned());
     }
 
-    let file_name = path
-        .file_name()
-        .ok_or_else(|| "The selected path has no file name.".to_owned())?;
-    let staging =
-        tempfile::tempdir().map_err(|error| format!("Could not create staging area: {error}"))?;
-    let staged_input = staging.path().join(file_name);
-    fs::copy(path, &staged_input)
-        .map_err(|error| format!("Could not stage original file: {error}"))?;
-
-    let output = Command::new("mat2")
-        .arg(&staged_input)
-        .output()
-        .map_err(|error| format!("Could not run MAT2: {error}. Install MAT2 and try again."))?;
-    if !output.status.success() {
-        return Err(command_error(&output));
-    }
-
-    let staged_cleaned = mat2_output_path(&staged_input)?;
-    if !staged_cleaned.is_file() {
-        return Err("MAT2 completed but did not create its expected cleaned output.".to_owned());
-    }
-
-    let original_permissions = fs::metadata(path)
-        .map_err(|error| format!("Could not read original file permissions: {error}"))?
-        .permissions();
-    let replacement = unique_sibling_path(path, ".metaclean-replacement")?;
-    copy_new_file(&staged_cleaned, &replacement)
-        .map_err(|error| format!("Could not prepare cleaned replacement: {error}"))?;
-    if let Err(error) = fs::set_permissions(&replacement, original_permissions) {
-        let _ = fs::remove_file(&replacement);
-        return Err(format!(
-            "Could not preserve original file permissions: {error}"
-        ));
-    }
-
+    // Create the backup before MAT2 modifies the original, if requested.
     let backup_path = if keep_backup {
-        match create_backup(path) {
-            Ok(path) => Some(path),
-            Err(error) => {
-                let _ = fs::remove_file(&replacement);
-                return Err(format!("Could not create original-file backup: {error}"));
-            }
-        }
+        Some(
+            create_backup(path)
+                .map_err(|error| format!("Could not create original-file backup: {error}"))?,
+        )
     } else {
         None
     };
 
-    let rollback = unique_sibling_path(path, ".metaclean-rollback")?;
-    if let Err(error) = fs::rename(path, &rollback) {
-        let _ = fs::remove_file(&replacement);
-        return Err(format!(
-            "Could not preserve original before replacement: {error}"
-        ));
-    }
-    if let Err(error) = fs::rename(&replacement, path) {
-        let restore = fs::rename(&rollback, path);
-        let _ = fs::remove_file(&replacement);
-        return match restore {
-            Ok(()) => Err(format!("Could not replace original file: {error}")),
-            Err(restore_error) => Err(format!(
-                "Could not replace original file ({error}) or restore it ({restore_error}); \
-                 original remains at {}",
-                rollback.display()
-            )),
-        };
+    // MAT2's in-place mode operates directly on the selected original.
+    let error_with_backup = |error: String| match backup_path.as_ref() {
+        Some(backup) => format!("{error} (backup: {})", backup.display()),
+        None => error,
+    };
+    let output = Command::new("mat2")
+        .arg("--inplace")
+        .arg(path)
+        .output()
+        .map_err(|error| {
+            error_with_backup(format!(
+                "Could not run MAT2: {error}. Install MAT2 and try again."
+            ))
+        })?;
+    if !output.status.success() {
+        return Err(error_with_backup(command_error(&output)));
     }
 
-    let cleanup_warning = fs::remove_file(&rollback).err().map(|error| {
-        format!(
-            "could not remove temporary original {}: {error}",
-            rollback.display()
-        )
-    });
+    // Re-inspect the modified file so the UI can report remaining entries.
     let remaining = inspect_problematic(path);
     Ok(CleanOutcome {
         remaining,
         backup_path,
-        cleanup_warning,
     })
-}
-
-fn mat2_output_path(input: &Path) -> Result<PathBuf, String> {
-    let file_name = input
-        .file_name()
-        .ok_or_else(|| "The staged file has no file name.".to_owned())?;
-    let stem = input
-        .file_stem()
-        .ok_or_else(|| "The staged file has no file name.".to_owned())?;
-    let mut output_name = OsString::from(stem);
-    output_name.push(".cleaned");
-    if let Some(extension) = input.extension() {
-        output_name.push(".");
-        output_name.push(extension);
-    }
-    let output_path = input.with_file_name(output_name);
-    if output_path.file_name() == Some(file_name) {
-        return Err("Could not derive the cleaned output file name.".to_owned());
-    }
-    Ok(output_path)
-}
-
-fn unique_sibling_path(original: &Path, suffix: &str) -> Result<PathBuf, String> {
-    let file_name = original
-        .file_name()
-        .ok_or_else(|| "The original path has no file name.".to_owned())?
-        .to_string_lossy();
-    let parent = original.parent().unwrap_or_else(|| Path::new("."));
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| format!("System clock error: {error}"))?
-        .as_millis();
-
-    for counter in 0..1000 {
-        let candidate = parent.join(format!("{file_name}{suffix}-{timestamp}-{counter}"));
-        if !candidate.exists() {
-            return Ok(candidate);
-        }
-    }
-    Err("Could not find an unused temporary file name.".to_owned())
-}
-
-fn copy_new_file(source: &Path, destination: &Path) -> io::Result<()> {
-    let mut input = File::open(source)?;
-    let mut output = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(destination)?;
-    if let Err(error) = io::copy(&mut input, &mut output) {
-        let _ = fs::remove_file(destination);
-        return Err(error);
-    }
-    output.flush()
 }
 
 fn create_backup(original: &Path) -> io::Result<PathBuf> {
@@ -775,10 +674,15 @@ fn create_backup(original: &Path) -> io::Result<PathBuf> {
         } else {
             format!(".metaclean-backup.{counter}")
         };
+
         let candidate = parent.join(format!("{file_name}{suffix}"));
-        match copy_new_file(original, &candidate) {
-            Ok(()) => return Ok(candidate),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+
+        if candidate.exists() {
+            continue
+        }
+
+        match fs::copy(original, &candidate) {
+            Ok(_) => return Ok(candidate),
             Err(error) => return Err(error),
         }
     }
@@ -799,18 +703,6 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].key, "Comment");
         assert_eq!(entries[0].value, "private note");
-    }
-
-    #[test]
-    fn derives_mat2_cleaned_output_name() {
-        let output = mat2_output_path(Path::new("/tmp/photo.png")).unwrap();
-        assert_eq!(output, PathBuf::from("/tmp/photo.cleaned.png"));
-    }
-
-    #[test]
-    fn derives_output_name_for_extensionless_files() {
-        let output = mat2_output_path(Path::new("/tmp/README")).unwrap();
-        assert_eq!(output, PathBuf::from("/tmp/README.cleaned"));
     }
 
     #[test]

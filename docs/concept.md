@@ -27,8 +27,8 @@ parsers or cleaners.
   application window.
 - **Review before action:** show what the cleaner detects before modifying
   files; do not clean automatically on import.
-- **Safe by default:** enable backups in the confirmation dialog, process a
-  staged copy, verify output before replacing an original, and report failures.
+- **Safe by default:** enable backups in the confirmation dialog, make the
+  backup before in-place cleaning, verify the result, and report failures.
 - **Portable, not falsely universal:** build a native GUI for each desktop OS
   and clearly report which external tools and file formats are available.
 - **Use established format support:** delegate sanitization to MAT2 rather than
@@ -74,5 +74,6 @@ files and verify cleaned output when it matters.
 - A selected item can be removed from the list, or the whole list can be cleared.
 - Per-file and whole-list cleaning both require explicit confirmation.
 - Backups are enabled by default and existing backups are never overwritten.
-- Cleaning stages output before replacing the original and reports failures.
+- Cleaning backs up the original before running MAT2 in place and reports
+  failures.
 - The project has a native build path and documented external-tool requirements.

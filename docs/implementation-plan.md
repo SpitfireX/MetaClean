@@ -8,8 +8,8 @@
 - [x] Inspect each file with MAT2 and show its reported metadata-entry count.
 - [x] Provide a per-file detail view and optional full report via ExifTool.
 - [x] Add per-file and batch cleaning with a warning and default-on backups.
-- [x] Stage cleaning, check output, preserve originals during replacement, and
-      report per-file outcomes.
+- [x] Optionally back up originals before in-place cleaning, verify the result,
+      and report per-file outcomes.
 - [x] Document the product concept, technology trade-offs, requirements, and
       current platform limitations.
 
@@ -22,8 +22,8 @@
   files.
 - Verify permission, timestamps, extended attributes, and backup behavior on
   each target OS; preserve additional file attributes where feasible.
-- Add integration tests for staged cleaning, backup collision handling, failed
-  cleaner commands, and replacement rollback.
+- Add integration tests for in-place cleaning, backup collision handling, and
+  failed cleaner commands.
 - Define signed/platform-specific installer packages and dependency discovery.
 
 ## Milestone 3 — Portability and release
@@ -47,4 +47,4 @@
 
 Do not call a platform supported based only on successful compilation. Confirm
 file selection, drag/drop or platform-appropriate import, metadata inspection,
-backup creation, clean replacement, and error recovery on that platform.
+backup creation, in-place cleaning, and error recovery on that platform.

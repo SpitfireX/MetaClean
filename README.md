@@ -31,8 +31,9 @@ Use **Remove from list** beside an entry to remove just that file, or
 **Clear list** in the toolbar to remove all entries. These controls are
 temporarily unavailable while metadata work or cleaning is in progress.
 
-Cleaning is performed on a staged copy first. When backups are enabled, the
-original is copied to a neighboring `*.metaclean-backup` file before replacement.
+Cleaning runs MAT2 directly on the original file. When backups are enabled, the
+original is first copied to a neighboring `*.metaclean-backup` file. Without a
+backup, MetaClean cannot restore the original if in-place cleaning fails.
 
 ## Current platform status
 
