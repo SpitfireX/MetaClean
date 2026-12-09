@@ -8,7 +8,7 @@ use std::{
     thread,
 };
 
-use eframe::egui::{self, TextWrapMode, text::LayoutJob};
+use eframe::egui;
 use serde_json::Value;
 
 fn main() -> eframe::Result<()> {
@@ -368,7 +368,7 @@ impl eframe::App for MetaCleanApp {
                                 },
                                 entry.status
                             );
-                            ui.style_mut().wrap_mode = Some(TextWrapMode::Wrap);
+                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                             ui.horizontal(|ui| {
                                 egui::Sides::new().show(
                                     ui,
@@ -458,7 +458,7 @@ impl MetaCleanApp {
         let mut close = false;
 
         ui.vertical(|ui| {
-            ui.style_mut().wrap_mode = Some(TextWrapMode::Wrap);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
 
             ui.horizontal(|ui| {
                 egui::Sides::new().show(
@@ -467,7 +467,7 @@ impl MetaCleanApp {
                         ui.heading(path.file_name().unwrap_or_default().to_string_lossy());
                     },
                     |ui| {
-                        ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                         if ui.button("Close Details").clicked() {
                             close = true;
                         }
