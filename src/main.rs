@@ -190,7 +190,9 @@ impl MetaCleanApp {
         let indices: Vec<usize> = match target {
             CleanTarget::One(index) => vec![index],
             CleanTarget::All => self.files.iter().enumerate().filter_map(|(i, e)| {
-                if e.cleanable.map_or(false, |c| c) {
+                if e.cleanable.map_or(false, |c| c) &&
+                    e.mat2_metadata.as_ref()
+                        .map_or(0, |m| m.len()) > 0 {
                     Some(i)
                 } else {
                     None
