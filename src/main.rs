@@ -60,7 +60,6 @@ enum WorkerMessage {
         index: usize,
         result: Result<CleanOutcome, String>,
     },
-    BatchCleanFinished,
 }
 
 struct CleanOutcome {
@@ -75,8 +74,9 @@ struct MetaCleanApp {
     receiver: Receiver<WorkerMessage>,
     pending_confirmation: Option<CleanTarget>,
     create_backup: bool,
-    cleaning: bool,
+    busy: bool,
     notice: Option<String>,
+    running_jobs: usize,
 }
 
 impl Default for MetaCleanApp {
@@ -89,19 +89,17 @@ impl Default for MetaCleanApp {
             receiver,
             pending_confirmation: None,
             create_backup: true,
-            cleaning: false,
+            busy: false,
             notice: None,
+            running_jobs: 0,
         }
     }
 }
 
 impl MetaCleanApp {
     fn can_edit_list(&self) -> bool {
-        !self.cleaning
+        !self.busy
             && self.pending_confirmation.is_none()
-            && self.files.iter().all(|entry| {
-                entry.status != "Checking metadata…"
-            })
     }
 
     fn remove_file(&mut self, index: usize) {
@@ -157,13 +155,15 @@ impl MetaCleanApp {
             jobs.push((index, path));
         }
 
-        if !jobs.is_empty() {
+        self.busy = true;
+        self.running_jobs = jobs.len();
+
+        for (index, path) in jobs {
             let sender = self.sender.clone();
+
             thread::spawn(move || {
-                for (index, path) in jobs {
-                    let result = inspect_problematic(&path);
-                    let _ = sender.send(WorkerMessage::InspectionFinished { index, result });
-                }
+                let result = inspect_problematic(&path);
+                let _ = sender.send(WorkerMessage::InspectionFinished { index, result });
             });
         }
     }
@@ -210,16 +210,19 @@ impl MetaCleanApp {
         if jobs.is_empty() {
             return;
         }
-        self.cleaning = true;
+        self.busy = true;
         let backup = self.create_backup;
-        let sender = self.sender.clone();
-        thread::spawn(move || {
-            for (index, path) in jobs {
+
+        self.running_jobs = jobs.len();
+
+        for (index, path) in jobs {
+            let sender = self.sender.clone();
+
+            thread::spawn(move || {
                 let result = clean_file(&path, backup);
                 let _ = sender.send(WorkerMessage::CleanFinished { index, result });
-            }
-            let _ = sender.send(WorkerMessage::BatchCleanFinished);
-        });
+            });
+        }
     }
 
     fn receive_worker_messages(&mut self) {
@@ -238,6 +241,11 @@ impl MetaCleanApp {
                                 entry.status = format!("Inspection failed: {error}");
                             }
                         }
+                    }
+
+                    self.running_jobs = self.running_jobs.saturating_sub(1);
+                    if self.running_jobs == 0 {
+                        self.busy = false;
                     }
                 }
                 WorkerMessage::FullInspectionFinished { index, result } => {
@@ -278,8 +286,12 @@ impl MetaCleanApp {
                             }
                         }
                     }
+
+                    self.running_jobs = self.running_jobs.saturating_sub(1);
+                    if self.running_jobs == 0 {
+                        self.busy = false;
+                    }
                 }
-                WorkerMessage::BatchCleanFinished => self.cleaning = false,
             }
         }
     }
@@ -302,18 +314,31 @@ impl eframe::App for MetaCleanApp {
                 ui.set_min_height(48.0);
 
                 ui.heading("MetaClean");
+
                 ui.separator();
-                if ui.button("Add files…").clicked() {
+
+                let add_files = ui.add_enabled(
+                    self.can_edit_list(),
+                    egui::Button::new("Add files…"),
+                );
+                if add_files.clicked() {
                     if let Some(paths) = rfd::FileDialog::new().pick_files() {
                         self.add_paths(paths);
                     }
                 }
-                if ui.button("Add folder…").clicked() {
+
+                let add_folder = ui.add_enabled(
+                    self.can_edit_list(),
+                    egui::Button::new("Add folder…"),
+                );
+                if add_folder.clicked() {
                     if let Some(path) = rfd::FileDialog::new().pick_folder() {
                         self.add_paths(vec![path]);
                     }
                 }
+
                 ui.separator();
+
                 let clear_list = ui.add_enabled(
                     self.can_edit_list() && !self.files.is_empty(),
                     egui::Button::new("Clear list"),
@@ -321,16 +346,17 @@ impl eframe::App for MetaCleanApp {
                 if clear_list.clicked() {
                     self.clear_list();
                 }
+
                 let clean_all = ui.add_enabled(
-                    !self.cleaning
-                        && !self.files.is_empty()
-                        && self.files.iter().all(|entry| {
-                            entry.status != "Checking metadata…"
-                        }),
+                    self.can_edit_list() && !self.files.is_empty(),
                     egui::Button::new("Clean all"),
                 );
                 if clean_all.clicked() {
                     self.request_clean(CleanTarget::All);
+                }
+
+                if !self.can_edit_list() {
+                    ui.spinner();
                 }
             });
         });
@@ -465,6 +491,11 @@ impl MetaCleanApp {
             }
         };
 
+        if entry.status == "Cleaned" {
+            ui.colored_label(egui::Color32::GREEN, shorten("Clean"));
+            return
+        }
+
         if let Some(m) = &entry.mat2_metadata {
             if m.len() > 0 {
                 ui.colored_label(egui::Color32::RED, shorten("Unclean"));
@@ -539,7 +570,7 @@ impl MetaCleanApp {
                     ui.heading(format!("Problematic metadata ({})", mat2_metadata.as_ref().map_or(0, |m| m.len())));
                 },
                 |ui| {
-                    let can_clean = !self.cleaning && cleanable.is_some() && cleanable.unwrap();
+                    let can_clean = !self.busy && cleanable.is_some() && cleanable.unwrap();
                     if ui
                         .add_enabled(can_clean, egui::Button::new("Clean this file"))
                         .clicked()
@@ -576,7 +607,7 @@ impl MetaCleanApp {
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
                                 let inspect_button = ui.add_enabled(
-                                    !self.cleaning && exiftool_metadata.is_none(),
+                                    !self.busy && exiftool_metadata.is_none(),
                                     egui::Button::new("Check with ExifTool"),
                                 );
                                 if inspect_button.clicked() {
