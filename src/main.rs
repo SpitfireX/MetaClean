@@ -589,6 +589,11 @@ fn inspect_problematic(path: &Path) -> Result<Vec<MetadataEntry>, String> {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+
+    if text.starts_with("[-]") {
+        return Err("Unsupported file format".to_owned());
+    }
+
     Ok(parse_mat2_metadata(&text))
 }
 
