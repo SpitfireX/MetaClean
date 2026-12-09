@@ -15,7 +15,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1000.0, 680.0])
-            .with_min_inner_size([720.0, 480.0]),
+            .with_min_inner_size([720.0, 480.0])
+            .with_drag_and_drop(true),
         ..Default::default()
     };
 
@@ -35,9 +36,9 @@ struct MetadataEntry {
 #[derive(Default)]
 struct FileEntry {
     path: PathBuf,
-    mat2_metadata: Vec<MetadataEntry>,
+    mat2_metadata: Option<Vec<MetadataEntry>>,
     exiftool_metadata: Option<Vec<MetadataEntry>>,
-    cleanable: bool,
+    cleanable: Option<bool>,
     status: String,
 }
 
@@ -99,7 +100,7 @@ impl MetaCleanApp {
         !self.cleaning
             && self.pending_confirmation.is_none()
             && self.files.iter().all(|entry| {
-                entry.status != "Checking metadata…" && entry.status != "Loading full metadata…"
+                entry.status != "Checking metadata…"
             })
     }
 
@@ -172,7 +173,6 @@ impl MetaCleanApp {
             return;
         };
         let path = entry.path.clone();
-        entry.status = "Loading full metadata…".to_owned();
         entry.exiftool_metadata = None;
         let sender = self.sender.clone();
         thread::spawn(move || {
@@ -189,7 +189,13 @@ impl MetaCleanApp {
     fn start_clean(&mut self, target: CleanTarget) {
         let indices: Vec<usize> = match target {
             CleanTarget::One(index) => vec![index],
-            CleanTarget::All => (0..self.files.len()).collect(),
+            CleanTarget::All => self.files.iter().enumerate().filter_map(|(i, e)| {
+                if e.cleanable.map_or(false, |c| c) {
+                    Some(i)
+                } else {
+                    None
+                }
+            }).collect(),
         };
         let jobs: Vec<_> = indices
             .into_iter()
@@ -223,12 +229,12 @@ impl MetaCleanApp {
                     if let Some(entry) = self.files.get_mut(index) {
                         match result {
                             Ok(metadata) => {
-                                entry.mat2_metadata = metadata;
-                                entry.cleanable = true;
+                                entry.mat2_metadata = Some(metadata);
+                                entry.cleanable = Some(true);
                                 entry.status = "Ready".to_owned();
                             }
                             Err(error) => {
-                                entry.cleanable = false;
+                                entry.cleanable = Some(false);
                                 entry.status = format!("Inspection failed: {error}");
                             }
                         }
@@ -239,7 +245,6 @@ impl MetaCleanApp {
                         match result {
                             Ok(metadata) => {
                                 entry.exiftool_metadata = Some(metadata);
-                                entry.status = "Ready".to_owned();
                             }
                             Err(error) => {
                                 entry.status = format!("Full inspection failed: {error}");
@@ -251,10 +256,10 @@ impl MetaCleanApp {
                     if let Some(entry) = self.files.get_mut(index) {
                         match result {
                             Ok(outcome) => {
-                                entry.cleanable = true;
+                                entry.cleanable = Some(true);
                                 match outcome.remaining {
                                     Ok(metadata) => {
-                                        entry.mat2_metadata = metadata;
+                                        entry.mat2_metadata = Some(metadata);
                                         entry.status = "Cleaned".to_owned();
                                     }
                                     Err(error) => {
@@ -321,7 +326,6 @@ impl eframe::App for MetaCleanApp {
                         && !self.files.is_empty()
                         && self.files.iter().all(|entry| {
                             entry.status != "Checking metadata…"
-                                && entry.status != "Loading full metadata…"
                         }),
                     egui::Button::new("Clean all"),
                 );
@@ -359,17 +363,21 @@ impl eframe::App for MetaCleanApp {
                     ui.vertical_centered_justified(|ui|{
                         for (index, entry) in self.files.iter().enumerate() {
                             let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
-                            let label = format!(
-                                "{}\n{} problematic entr{} · {}",
-                                name,
-                                entry.mat2_metadata.len(),
-                                if entry.mat2_metadata.len() == 1 {
-                                    "y"
-                                } else {
-                                    "ies"
-                                },
-                                entry.status
-                            );
+
+                            let message = match &entry.mat2_metadata {
+                                Some(m) => format!(
+                                    "{} problematic entr{} · {}",
+                                    m.len(),
+                                    if m.len() == 1 {
+                                        "y"
+                                    } else {
+                                        "ies"
+                                    },
+                                    entry.status
+                                ),
+                                None => entry.status.clone()
+                            };
+
                             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                             ui.horizontal(|ui| {
                                 egui::Sides::new().show(
@@ -380,7 +388,7 @@ impl eframe::App for MetaCleanApp {
                                             Self::show_status(ui, entry, true);
 
                                             if ui
-                                                .selectable_label(self.selected == Some(index), label)
+                                                .selectable_label(self.selected == Some(index), format!("{name}\n{message}"))
                                                 .clicked()
                                             {
                                                 self.selected = (self.selected != Some(index)).then_some(index);
@@ -456,16 +464,23 @@ impl MetaCleanApp {
                 s.to_owned()
             }
         };
-        
-        if (entry.mat2_metadata.len() == 0 && entry.status == "Ready") || entry.status.starts_with("Cleaned") {
-            ui.colored_label(egui::Color32::GREEN, shorten("Clean"));
-        } else if entry.mat2_metadata.len() > 0 {
-            ui.colored_label(egui::Color32::RED, shorten("Unclean"));
-        } else if entry.status.contains("fail") {
-            ui.colored_label(egui::Color32::YELLOW, shorten("Error"));
-        } else {
-            ui.colored_label(egui::Color32::GRAY, shorten("Waiting"));
+
+        if let Some(m) = &entry.mat2_metadata {
+            if m.len() > 0 {
+                ui.colored_label(egui::Color32::RED, shorten("Unclean"));
+            } else {
+                ui.colored_label(egui::Color32::GREEN, shorten("Clean"));
+            }
+
+            return
         }
+
+        if entry.status.contains("fail") || !entry.cleanable.map_or(true, |c| c) {
+            ui.colored_label(egui::Color32::YELLOW, shorten("Error"));
+            return
+        }
+
+        ui.colored_label(egui::Color32::GRAY, shorten("Waiting"));
     }
 
     fn show_details(&mut self, ui: &mut egui::Ui) {
@@ -521,10 +536,10 @@ impl MetaCleanApp {
             egui::Sides::new().show(
                 ui,
                 |ui| {
-                    ui.heading(format!("Problematic metadata ({})", mat2_metadata.len()));
+                    ui.heading(format!("Problematic metadata ({})", mat2_metadata.as_ref().map_or(0, |m| m.len())));
                 },
                 |ui| {
-                    let can_clean = !self.cleaning && cleanable && status != "Loading full metadata…";
+                    let can_clean = !self.cleaning && cleanable.is_some() && cleanable.unwrap();
                     if ui
                         .add_enabled(can_clean, egui::Button::new("Clean this file"))
                         .clicked()
@@ -540,14 +555,17 @@ impl MetaCleanApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.vertical_centered_justified(|ui|{
-                    for (i, item) in mat2_metadata.iter().enumerate() {
-                        egui::CollapsingHeader::new(egui::RichText::new(&item.key).strong())
-                            .default_open(true)
-                            .id_salt(format!("mat2-{}-{}", i, &item.key))
-                            .show(ui, |ui| {
-                                ui.label(&item.value)
-                            });
-                    }
+
+                    mat2_metadata.map(|metadata| {
+                        for (i, item) in metadata.iter().enumerate() {
+                            egui::CollapsingHeader::new(egui::RichText::new(&item.key).strong())
+                                .default_open(true)
+                                .id_salt(format!("mat2-{}-{}", i, &item.key))
+                                .show(ui, |ui| {
+                                    ui.label(&item.value)
+                                });
+                        }
+                    });
 
                     ui.add_space(12.0);
                     ui.separator();
@@ -558,7 +576,7 @@ impl MetaCleanApp {
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
                                 let inspect_button = ui.add_enabled(
-                                    !self.cleaning && exiftool_metadata.is_none() && status != "Loading full metadata…",
+                                    !self.cleaning && exiftool_metadata.is_none(),
                                     egui::Button::new("Check with ExifTool"),
                                 );
                                 if inspect_button.clicked() {
