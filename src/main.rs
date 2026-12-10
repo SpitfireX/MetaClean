@@ -77,6 +77,8 @@ struct MetaCleanApp {
     busy: bool,
     notice: Option<String>,
     running_jobs: usize,
+    confirm_exit: bool,
+    force_exit: bool,
 }
 
 impl Default for MetaCleanApp {
@@ -92,6 +94,8 @@ impl Default for MetaCleanApp {
             busy: false,
             notice: None,
             running_jobs: 0,
+            confirm_exit: false,
+            force_exit: false,
         }
     }
 }
@@ -478,6 +482,35 @@ impl eframe::App for MetaCleanApp {
                         if let Some(target) = self.pending_confirmation.take() {
                             self.start_clean(target);
                         }
+                    }
+                });
+            });
+        }
+
+        if context.input(|i| i.viewport().close_requested()) {
+            if self.busy && !self.force_exit {
+                context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.confirm_exit = true;
+                self.force_exit = false;
+            }
+        }
+
+        if self.confirm_exit {
+            egui::Modal::new(egui::Id::new("clean-confirmation")).show(context, |ui| {
+                ui.heading("Force quit MetaClean?");
+                ui.add_space(8.0);
+                ui.label(
+                    "There are currently jobs running, closing the app might corrupt \
+                    the files currently being processed.",
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        self.confirm_exit = false;
+                    }
+                    if ui.button("Quit").clicked() {
+                        self.force_exit = true;
+                        context.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 });
             });
